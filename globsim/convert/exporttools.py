@@ -206,7 +206,7 @@ def globsim_to_svs2(ncd, out_dir, site=None, export_profile=None, start=None, en
                                        ])
 
 
-def globsim_to_geotop(ncd, out_dir, site=None, export_profile=None, start=None, end=None) -> "list[str]":
+def globsim_to_geotop(ncd, out_dir, site=None, export_profile=None, start=None, end=None, strict=True) -> "list[str]":
     """
     Export a scaled globsim file to a GEOtop-style text file
 
@@ -256,11 +256,15 @@ def globsim_to_geotop(ncd, out_dir, site=None, export_profile=None, start=None, 
                 arr = ncd["SW_topo_diffuse"][:] + ncd["SW_topo_direct"][:]
             else:
                 arr = ncd[var_name][:] * scale_factor + offset
-            
-            output_dict[out_var] = arr[time_slice]
         
         except IndexError:
-            logger.error(f"Scaled netCDF file has no variable '{var_name}'")
+            msg = f"Scaled netCDF file has no variable '{var_name}'"
+            if strict:
+                raise KeyError(msg)
+            logger.error(msg)
+            continue
+
+        output_dict[out_var] = check_bounds(arr[time_slice], cfg, out_var, strict=strict)
 
     # get site names
     names = get_scaled_site_names(ncd)
@@ -288,7 +292,7 @@ def globsim_to_geotop(ncd, out_dir, site=None, export_profile=None, start=None, 
 
             # create file
             logger.info(f"writing file '{savepath}'")
-            out_df.to_csv(savepath, index=False, float_format="%10.5f")
+            out_df.to_csv(savepath, index=False, float_format="%10.5f", na_rep="-9999")
 
     return files
 
@@ -443,3 +447,53 @@ def time_slice_index(times_as_dates, start=None, end=None) -> slice:
     
     return slice(start_index, end_index)
 
+
+def check_bounds(arr, cfg, name, strict=True):
+    """
+    Validate a (time, station) array against bounds in its export-profile entry.
+
+    Profile keys (all optional):
+        valid_min, valid_max : hard limits on individual values
+        clip                 : if true, clip out-of-range values (with a warning) instead of failing
+        mean_min, mean_max   : plausible range of each station's mean (catches unit-conversion errors)
+
+    Raises ValueError on failure if strict, otherwise logs an error. Returns the (possibly clipped) array.
+    """
+    vmin = cfg.get("valid_min")
+    vmax = cfg.get("valid_max")
+    vmin = None if vmin is None else float(vmin)
+    vmax = None if vmax is None else float(vmax)
+    clip = bool(cfg.get("clip", False))
+    problems = []
+
+    for bound, op, label in ((vmin, np.less, "<"), (vmax, np.greater, ">")):
+        if bound is None:
+            continue
+        n = int(np.ma.sum(op(arr, bound)))
+        if n:
+            if clip:
+                logger.warning(f"{name}: clipped {n} values {label} {bound}")
+            else:
+                problems.append(f"{n} values {label} {bound} "
+                                f"(data range {arr.min():.4g} to {arr.max():.4g})")
+
+    if clip and (vmin is not None or vmax is not None):
+        arr = np.ma.clip(arr, vmin, vmax)
+
+    means = np.ma.atleast_1d(np.ma.mean(arr, axis=0))   # one mean per station
+    for key, op, label in (("mean_min", np.less, "<"), ("mean_max", np.greater, ">")):
+        bound = cfg.get(key)
+        if bound is None:
+            continue
+        bad = np.where(np.ma.filled(op(means, float(bound)), False))[0]
+        if bad.size:
+            problems.append(f"mean {label} {bound} at station index {bad.tolist()} "
+                            f"(means: {[round(float(means[j]), 4) for j in bad]})")
+
+    if problems:
+        msg = f"Export check failed for '{name}': " + "; ".join(problems)
+        if strict:
+            raise ValueError(msg)
+        logger.error(msg)
+
+    return arr

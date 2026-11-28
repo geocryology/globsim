@@ -2,29 +2,47 @@
 input = "PREC_sur"
 scale_factor = 3600
 offset = 0
+valid_min = 0
+valid_max = 300              # near the world record hourly rainfall
+clip = true                  # removes tiny negative interpolation artefacts
+mean_min = 0.001             # ~10 mm/yr; unscaled kg m-2 s-1 fails here
+mean_max = 1.5   
 
 [WindVelocity]
 input = "WSPD_sur"
 output_units = "m s-1"
 scale_factor= 1
 offset = 0
+valid_min = 0
+valid_max = 75
+mean_max = 25
 
 [WindDirection]
 input = "WDIR_sur"
 scale_factor = 1
 offset = 0
+valid_min = 0
+valid_max = 360
 
 [RH]
 input = "RH_pl"
 output_units = "percent"
 scale_factor = 100
 offset = 0
+valid_min = 0
+valid_max = 100
+clip = true                  # interpolation can overshoot 100 slightly
+mean_min = 5  
 
 [AirTemp]
 input = "AIRT_pl"
 output_units = "degree_C"
 scale_factor = 1
 offset = 0
+valid_min = -90
+valid_max = 60               # Kelvin fails here
+mean_min = -60
+mean_max = 40
 
 [AirPress]
 input = "PRESS_pl"
@@ -49,3 +67,7 @@ input = "LW_topo"
 output_units = "W m-2"
 scale_factor = 1
 offset = 0
+valid_min = 1
+valid_max = 700
+mean_min = 100
+mean_max = 500
