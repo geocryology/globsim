@@ -5,6 +5,7 @@ offset = 0
 
 [WindVelocity]
 input = "WSPD_sur"
+output_units = "m s-1"
 scale_factor= 1
 offset= 0
 
@@ -15,25 +16,30 @@ offset = 0
 
 [RH]
 input = "RH_sur"
-scale_factor = 1
+units = "percent"
+scale_factor = 100
 offset = 0
 
 [AirTemp]
 input = "AIRT_pl"
+units = "degree_C"
 scale_factor= 1
 offset = 0
 
 [AirPress]
 input = "PRESS_pl"
+units = "mbar"
 scale_factor =1e-2
 offset = 0
 
 [SWglobal]
 input = "SW_sur"
+output_units = "W m-2"
 scale_factor = 1
 offset = 0
 
 [LWin]
 input = "LW_sur"
+output_units = "W m-2"
 scale_factor = 1
 offset = 0
