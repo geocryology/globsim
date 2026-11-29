@@ -26,7 +26,7 @@ valid_max = 360
 
 [RH]
 input = "RH_sur"
-units = "percent"
+output_units = "percent"
 scale_factor = 100
 offset = 0
 valid_min = 0
@@ -36,7 +36,7 @@ mean_min = 5
 
 [AirTemp]
 input = "AIRT_pl"
-units = "degree_C"
+output_units = "degree_C"
 scale_factor= 1
 offset = 0
 valid_min = -90
@@ -46,7 +46,7 @@ mean_max = 40
 
 [AirPress]
 input = "PRESS_pl"
-units = "mbar"
+output_units = "mbar"
 scale_factor =1e-2
 offset = 0
 
