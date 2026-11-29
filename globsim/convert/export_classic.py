@@ -8,19 +8,14 @@ profile (TOML) maps each output variable to a globsim scaled input variable
 and carries metadata (units, long_name, output filename, scale_factor, offset).
 """
 from os import path, makedirs
-from pathlib import Path
 
 import logging
 import datetime
 import netCDF4 as nc
 import numpy as np
-import pkg_resources
-import shutil
-import tomlkit
 
 from globsim import __version__
-from globsim.common_utils import get_scaled_site_names
-from .exporttools import time_slice_index
+from .exporttools import ExportSource, get_export_profile, read_export_variables
 
 logger = logging.getLogger(__name__)
 
@@ -166,7 +161,7 @@ def globsim_to_classic(ncd, out_dir, site=None, export_profile=None, start=None,
     out_dir : str
         Directory where the output netCDF files will be written.
     site : str, int, list, or None
-        Site name(s) or index to export.  May be a single value or a list
+        Site name(s) or zero-based index (int or str) to export.  May be a single value or a list
         of site names (as returned by CLI ``nargs="*"``).  ``None`` exports
         all sites.
     export_profile : str or None
@@ -179,50 +174,20 @@ def globsim_to_classic(ncd, out_dir, site=None, export_profile=None, start=None,
         Paths of all created netCDF files.
     """
 
-    # --- load export profile ------------------------------------------------
-    if export_profile is None:
-        export_profile = Path("~/.globsim/classic_profile.toml").expanduser()
+    profile = get_export_profile("classic", export_profile=export_profile)
+    src = ExportSource.open(ncd, start=start, end=end)
+    sliced_time = [_format_cftime_fractional_day(t) for t in src.time]
 
-        if not Path(export_profile).is_file():
-            default = pkg_resources.resource_filename(
-                "globsim", "data/classic_profile_default.toml")
-
-            if not export_profile.parent.is_dir():
-                makedirs(export_profile.parent)
-
-            shutil.copy(default, export_profile)
-            logger.warning(
-                f"Created default CLASSIC export profile: {export_profile}")
-
-    with open(export_profile) as p:
-        profile = tomlkit.loads(p.read())
-        logger.info(f"Loaded CLASSIC export profile from {export_profile}")
-
-    # --- open scaled netCDF -------------------------------------------------
-    if isinstance(ncd, str):
-        ncd = nc.Dataset(ncd)
-
-    # time metadata
-    time_values = ncd["time"][:]
-    time_units = ncd["time"].units
-    time_calendar = ncd["time"].calendar
-    converted_time = nc.num2date(time_values, units=time_units, calendar=time_calendar)
-    formatted_time = [_format_cftime_fractional_day(t) for t in converted_time]
-    time_subset_slice = time_slice_index(converted_time, start=start, end=end)
-    sliced_time= formatted_time[time_subset_slice]
-    
-    # station names
-    names = get_scaled_site_names(ncd)
-
-    nstn = len(names)
+    # one file per variable, so a missing variable is skipped rather than fatal
+    data = read_export_variables(src, profile, strict=False)
 
     # station coordinates
     try:
-        lats = ncd["latitude"][:]
-        lons = ncd["longitude"][:]
-    except KeyError:
-        lats = np.zeros(nstn)
-        lons = np.zeros(nstn)
+        lats = src.ncd["latitude"][:]
+        lons = src.ncd["longitude"][:]
+    except (KeyError, IndexError):
+        lats = np.zeros(src.nstn)
+        lons = np.zeros(src.nstn)
 
     # ensure output directory exists
     if not path.isdir(out_dir):
@@ -230,15 +195,7 @@ def globsim_to_classic(ncd, out_dir, site=None, export_profile=None, start=None,
 
     # --- iterate sites ------------------------------------------------------
     files = []
-    for i in range(nstn):
-        if site is not None:
-            if isinstance(site, list):
-                if (i not in site) and (names[i] not in site):
-                    continue
-            elif (site != i) and (site != names[i]):
-                continue
-
-        st_name = names[i]
+    for i, _, st_name in src.sites(site, by_index=True):
         site_dir = path.join(out_dir, str(st_name))
         if not path.isdir(site_dir):
             makedirs(site_dir)
@@ -247,22 +204,12 @@ def globsim_to_classic(ncd, out_dir, site=None, export_profile=None, start=None,
         lon = float(lons[i])
 
         # --- iterate variables from profile ---------------------------------
-        for out_var, cfg in profile.items():
-            input_name = cfg.get("input")
-            scale_factor = cfg.get("scale_factor", 1)
-            offset = cfg.get("offset", 0)
+        for out_var, arr in data.items():
+            cfg = profile[out_var]
             output_file = cfg.get("output_file", f"metVar_{out_var}.nc")
-            units = cfg.get("units", "")
+            units = cfg.get("output_units", cfg.get("units", ""))
             long_name = cfg.get("long_name", out_var)
             title = cfg.get("title", None)
-
-            try:
-                data = ncd[input_name][time_subset_slice, i] * scale_factor + offset
-            except (IndexError, KeyError):
-                logger.warning(
-                    f"Variable '{input_name}' not found in scaled file – "
-                    f"skipping {out_var} for site {st_name}")
-                continue
 
             filepath = path.join(site_dir, output_file)
             _create_classic_nc(
@@ -271,7 +218,7 @@ def globsim_to_classic(ncd, out_dir, site=None, export_profile=None, start=None,
                 lat=lat,
                 lon=lon,
                 var_name=out_var,
-                var_data=data,
+                var_data=arr[:, i],
                 var_units=units,
                 var_long_name=long_name,
                 title=title

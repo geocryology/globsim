@@ -1,25 +1,46 @@
 """
 Export functions to convert globsim output to other file types
+
+Every exporter follows the same pattern:
+
+1. ``ExportSource.open`` opens the scaled file and handles time slicing and
+   site names / selection.
+2. ``read_export_variables`` (or ``read_export_variable``) turns each
+   export-profile entry into a (time, station) array:
+   read -> convert units -> check bounds.
+3. The exporter only formats and writes its own file type.
+
+Export-profile entries understand these keys:
+
+    input          : name of the scaled variable, or a list of names to be summed
+    output_units   : target units (cfunits). Takes priority over scale_factor/offset
+    scale_factor   : multiplier used when output_units is not given (default 1)
+    offset         : added after scaling when output_units is not given (default 0)
+    valid_min, valid_max, clip, mean_min, mean_max : see ``check_bounds``
 """
+from dataclasses import dataclass
 from os import path, makedirs
 from pathlib import Path
 
+import bisect
 import datetime
 import logging
-from typing import Union
+import shutil
+from typing import Iterator, Optional, Union
+
 import netCDF4 as nc
 import numpy as np
 import pandas as pd
 import pkg_resources
 import tomlkit
-import shutil
-import bisect 
 from cfunits import Units
-import bisect 
 
 from globsim.common_utils import variables_skip, get_scaled_site_names
 
 logger = logging.getLogger(__name__)
+
+# Legacy profile shorthand: input names that expand to a sum of variables
+INPUT_ALIASES = {"SW_topo": ["SW_topo_diffuse", "SW_topo_direct"]}
 
 
 def globsimScaled2Pandas(ncdf_in, station_nr):
@@ -59,9 +80,164 @@ def globsimScaled2Pandas(ncdf_in, station_nr):
     return df
 
 
+# ---------------------------------------------------------------------------
+# Shared reading / conversion / checking
+# ---------------------------------------------------------------------------
+
+@dataclass
+class ExportSource:
+    """An opened scaled globsim file plus what every exporter needs from it."""
+    ncd: nc.Dataset
+    tslice: slice
+    time: np.ndarray        # datetimes, already restricted to tslice
+    names: list
+    ids: list               # station ids (the 'station' variable) as strings
+
+    @classmethod
+    def open(cls, ncd, start=None, end=None) -> "ExportSource":
+        if isinstance(ncd, (str, Path)):
+            ncd = nc.Dataset(ncd)
+        logger.debug(f"Read file '{ncd.filepath()}'")
+
+        time = nc.num2date(ncd['time'][:],
+                           units=ncd['time'].units,
+                           calendar=ncd['time'].calendar)
+        time = np.atleast_1d(time)
+        tslice = time_slice_index(time, start=start, end=end)
+
+        names = [str(x) for x in get_scaled_site_names(ncd)]
+        ids = [str(x) for x in ncd['station'][:].astype('str')]
+
+        return cls(ncd=ncd, tslice=tslice, time=time[tslice], names=names, ids=ids)
+
+    @property
+    def nstn(self) -> int:
+        return len(self.names)
+
+    def sites(self, site=None, by_index=False) -> Iterator["tuple[int, str, str]"]:
+        """Yield ``(index, station_id, name)`` for each selected site.
+
+        site : None (all sites), or a single value / list of values matched
+            exactly against site names and station ids (or, if ``by_index``,
+            zero-based positions instead of station ids).
+        """
+        if site is None:
+            wanted = None
+        elif isinstance(site, (str, int, np.integer)):
+            wanted = {str(site)}
+        else:
+            wanted = {str(s) for s in site}
+
+        for i, (sid, name) in enumerate(zip(self.ids, self.names)):
+            key = str(i) if by_index else sid
+            if wanted is None or name in wanted or key in wanted:
+                yield i, sid, name
+
+
+def _report(msg, strict, exc=ValueError):
+    if strict:
+        raise exc(msg)
+    logger.error(msg)
+
+
+def convert_units(data, source_units: Optional[str], cfg, name: str):
+    """Convert ``data`` as described by a profile entry.
+
+    If ``output_units`` is given, the data are converted from ``source_units``
+    with cfunits and ``scale_factor`` / ``offset`` are ignored. Otherwise
+    ``data * scale_factor + offset`` is returned.
+    """
+    target = cfg.get("output_units")
+
+    if not target:
+        return data * cfg.get("scale_factor", 1) + cfg.get("offset", 0)
+
+    if not source_units:
+        raise ValueError(f"{name}: output_units = '{target}' requested, but the "
+                         "source variable has no 'units' attribute")
+
+    su, tu = Units(str(source_units)), Units(str(target))
+    for u, label in ((su, source_units), (tu, target)):
+        if not u.isvalid:
+            raise ValueError(f"{name}: '{label}' is not a valid unit")
+    if not su.equivalent(tu):
+        raise ValueError(f"{name}: cannot convert from '{source_units}' to '{target}'")
+
+    if ("scale_factor" in cfg or "offset" in cfg):
+        logger.debug(f"{name}: output_units given; ignoring scale_factor / offset")
+
+    if su.equals(tu):
+        return data
+
+    return Units.conform(data, su, tu)
+
+
+def read_export_variable(src: ExportSource, name: str, cfg, strict=True, check=True):
+    """Read -> convert -> check one export-profile entry.
+
+    Returns a (time, station) array, or ``None`` if an input variable is missing
+    and ``strict`` is False.
+    """
+    inputs = cfg.get("input")
+    if inputs is None:
+        _report(f"Export profile entry '{name}' has no 'input'", strict, KeyError)
+        return None
+    inputs = INPUT_ALIASES.get(str(inputs), inputs)
+    inputs = [str(inputs)] if isinstance(inputs, str) else [str(v) for v in inputs]
+
+    missing = [v for v in inputs if v not in src.ncd.variables]
+    if missing:
+        _report(f"Scaled netCDF file has no variable(s) {missing} (needed for '{name}')",
+                strict, KeyError)
+        return None
+
+    nc_vars = [src.ncd[v] for v in inputs]
+    units = {getattr(v, "units", None) for v in nc_vars}
+    if cfg.get("output_units") and len(units) > 1:
+        _report(f"{name}: inputs {inputs} have different units {units}", strict)
+        return None
+
+    arr = nc_vars[0][src.tslice]
+    for v in nc_vars[1:]:
+        arr = arr + v[src.tslice]
+
+    try:
+        arr = convert_units(arr, units.pop(), cfg, name)
+    except ValueError as e:
+        _report(str(e), strict)
+        return None
+
+    if check:
+        arr = check_bounds(arr, cfg, name, strict=strict)
+
+    return arr
+
+
+def read_export_variables(src: ExportSource, profile, keys=None, strict=True, check=True) -> dict:
+    """Run ``read_export_variable`` for every profile entry (or only ``keys``, in that order).
+
+    Entries that cannot be read are left out when ``strict`` is False.
+    """
+    keys = list(profile.keys()) if keys is None else list(keys)
+    out = {}
+    for key in keys:
+        if key not in profile:
+            _report(f"No profile information found for variable '{key}' in export profile",
+                    strict, KeyError)
+            continue
+        arr = read_export_variable(src, key, profile[key], strict=strict, check=check)
+        if arr is not None:
+            out[key] = arr
+    return out
+
+
+# ---------------------------------------------------------------------------
+# Exporters
+# ---------------------------------------------------------------------------
+
 def globsim_to_classic_met(ncd, out_dir, site: int|str|list[str|int]|None=None, export_profile=None, start=None, end=None,
                            file_vars=["sw", "lw", "precip", "airt", "sh", "wspd", "press"],
-                           fmt=None):
+                           fmt=None, model="classic_met"):
     """
     @args
     ncd : str
@@ -69,7 +245,7 @@ def globsim_to_classic_met(ncd, out_dir, site: int|str|list[str|int]|None=None, 
     out_dir : str
         where files should be saved
     site : int or str
-        index of site (zero-indexed) or site name if only one site is desired.
+        site name or station id if only one site is desired.
         For all sites, leave as None
     export_profile : str or None
         path to a TOML export-profile file.  When *None* a default profile
@@ -83,96 +259,33 @@ def globsim_to_classic_met(ncd, out_dir, site: int|str|list[str|int]|None=None, 
                 " %2u", "%8.2f", "%8.2f",
                 "%13.4E", "%8.2f", "%11.3E",
                 "%7.2f", "%11.2f"]
-    if isinstance(site, (int, str)):
-        site = [site]  
-    # open netcdf if string provided
-    if type(ncd) is str:
-        n = nc.Dataset(ncd)
-    else:
-        n = ncd
 
-    # find number of stations
-    nstn = len(n['station'][:])
+    src = ExportSource.open(ncd, start=start, end=end)
+    profile = get_export_profile(model, export_profile=export_profile)
 
-    # get date / time columns
-    time = nc.num2date(n['time'][:],
-                       units=n['time'].units,
-                       calendar=n['time'].calendar)
-    if isinstance(time, datetime.datetime):
-        time = [time]
-        
-    time_slice = time_slice_index(time, start=start, end=end)
-    sliced_time = time[time_slice]
+    # columns are positional, so every variable must be present
+    data = read_export_variables(src, profile, keys=file_vars, strict=True)
+    data = np.stack(list(data.values()))
 
-    HH = [x.timetuple().tm_hour for x in sliced_time]
-    MM = [x.timetuple().tm_min for x in sliced_time]
-    DDD = [x.timetuple().tm_yday for x in sliced_time]
-    YYYY = [x.timetuple().tm_year for x in sliced_time]
-
-    TIME = np.stack((HH, MM, DDD, YYYY))
-    
-    # Open classic profile
-    profile = get_export_profile("classic_met", export_profile=export_profile)
-    
-    data = []
-
-    for var in file_vars:
-        # get variable
-        var_profile = profile.get(var, {})
-        
-        if not var_profile:
-            logger.critical(f"No profile information found for variable '{var}' in export profile. Skipping.")
-            continue
-        
-        input_var_name = var_profile.get("input")
-
-        if input_var_name not in n.variables:
-            logger.critical(f"Variable '{input_var_name}' not found in netCDF file. Skipping {var}.")
-            continue
-
-        nc_var = n[input_var_name]
-        output_units = var_profile.get("output_units")
-        var_data = nc_var[time_slice]
-        
-        if output_units:
-            var_data = Units.conform(var_data, Units(nc_var.units), Units(output_units))
-        
-        else:
-            scale_factor = var_profile.get("scale_factor", 1)
-            offset = var_profile.get("offset", 0)
-            var_data = var_data * scale_factor + offset  # apply scale factor and offset if output_units not provided
-
-        data.append(var_data)
-
-    # get site names
-    names = get_scaled_site_names(n)
-
-    STN_ID  = n['station'][:].astype('str')  # integer values of station index
-    NAMES = [f"{i}_{n}" for n, i in zip(names, STN_ID)]  
-
-    data = np.stack(data)
+    tt = [x.timetuple() for x in src.time]
+    TIME = np.stack(([x.tm_hour for x in tt],
+                     [x.tm_min for x in tt],
+                     [x.tm_yday for x in tt],
+                     [x.tm_year for x in tt]))
 
     # write output files
     files = []
-    for i in range(nstn):
-        if (site is None) or (names[i] in site) or (str(STN_ID[i]) in site):
-            print(f"Processing site {i} ({STN_ID[i]} - {names[i]})")
-            # massage data into the right shape
-            out_array = data[:, :, i]
-            out_array = np.concatenate((TIME, out_array), 0)
-            out_array = np.transpose(out_array)
+    for i, st_id, name in src.sites(site):
+        print(f"Processing site {i} ({st_id} - {name})")
+        out_array = np.transpose(np.concatenate((TIME, data[:, :, i]), 0))
 
-            # get station name
-            st_name = NAMES[i]
-
-            filename = f"{st_name}.MET"
-            savepath = path.join(out_dir, filename)
-            files.append(savepath)
-            # create file
-            np.savetxt(savepath, out_array,
-                       newline='\n',  # windows line endings breaks the converter
-                       fmt=fmt)
-            logger.info(f"Created classic MET file '{savepath}' for site '{st_name}'")
+        st_name = f"{st_id}_{name}"
+        savepath = path.join(out_dir, f"{st_name}.MET")
+        files.append(savepath)
+        np.savetxt(savepath, out_array,
+                   newline='\n',  # windows line endings breaks the converter
+                   fmt=fmt)
+        logger.info(f"Created classic MET file '{savepath}' for site '{st_name}'")
     return files
 
 
@@ -185,7 +298,7 @@ def globsim_to_svs2(ncd, out_dir, site=None, export_profile=None, start=None, en
     ncd : str or Dataset
         netcdf dataset or path to dataset
     site : str or int
-        site name or index
+        site name or station id
     export_profile : str or None
         path to a TOML export-profile file.  When *None* a default profile
         is created / used at ``~/.globsim/svs2_profile.toml``.
@@ -194,9 +307,8 @@ def globsim_to_svs2(ncd, out_dir, site=None, export_profile=None, start=None, en
     -------
     list : list of file paths to created files
     """
-    profile_file = get_export_profile_file("svs2", export_profile=export_profile)
-    return globsim_to_classic_met(ncd=ncd, out_dir=out_dir, site=site, export_profile=profile_file,
-                                  start=start, end=end,
+    return globsim_to_classic_met(ncd=ncd, out_dir=out_dir, site=site, export_profile=export_profile,
+                                  start=start, end=end, model="svs2",
                                   file_vars=["FSIN", "FLIN", "PRE", "TA", "QA", "UV", "PRES", "PRERN", "PRESNO"],
                                   fmt=[" %02u", "%02u", " %03u",
                                        " %2u", "%8.2f", "%8.2f",
@@ -215,84 +327,38 @@ def globsim_to_geotop(ncd, out_dir, site=None, export_profile=None, start=None, 
     ncd : str or Dataset
         netcdf dataset or path to dataset
     site : str or int
-        site name or index
+        site name or station id
     export_profile : str, optional
         path to TOML file that provides configuration information. If not provided, a default configuration is created in your home
         directory in a .globsim folder (i.e. '~/.globsim/geotop_profile.toml'). For example configuration files see the globsim/data/ folder
         in the package.
+    strict : bool
+        If True, missing variables or failed checks raise an error. Otherwise they are logged
+        and missing variables are left out of the file.
 
     Returns
     -------
     list : list of file paths to created files
     """
-    # Open geotop profile
     profile = get_export_profile("geotop", export_profile=export_profile)
+    src = ExportSource.open(ncd, start=start, end=end)
 
-    # open netcdf if string provided
-    if type(ncd) is str:
-        ncd = nc.Dataset(ncd)
-
-    logger.debug(f"Read file {ncd.filepath()}")
-
-    # find number of stations
-    nstn = len(ncd['station_name'][:])
-
-    # get date / time column
-    time = nc.num2date(ncd['time'][:],
-                       units=ncd['time'].units,
-                       calendar=ncd['time'].calendar)
-    time_slice = time_slice_index(time, start=start, end=end)
-    time = [x.strftime('%d/%m/%Y %H:%M') for x in time]
-    time = pd.DataFrame(time[time_slice])
-
-    output_dict = {}
-
-    for out_var, cfg in profile.items():
-        var_name = cfg.get("input")
-        scale_factor = cfg.get("scale_factor", 1)
-        offset = cfg.get("offset", 0)
-        try:
-            if var_name == "SW_topo":
-                arr = ncd["SW_topo_diffuse"][:] + ncd["SW_topo_direct"][:]
-            else:
-                arr = ncd[var_name][:] * scale_factor + offset
-        
-        except IndexError:
-            msg = f"Scaled netCDF file has no variable '{var_name}'"
-            if strict:
-                raise KeyError(msg)
-            logger.error(msg)
-            continue
-
-        output_dict[out_var] = check_bounds(arr[time_slice], cfg, out_var, strict=strict)
-
-    # get site names
-    names = get_scaled_site_names(ncd)
-    STN_ID  = ncd['station'][:].astype('str')
-
-    # combine data variables into array
-    data = np.stack([arr for arr in output_dict.values()])
+    output_dict = read_export_variables(src, profile, strict=strict)
+    data = np.stack(list(output_dict.values()))
+    time = pd.DataFrame({"Date": [x.strftime('%d/%m/%Y %H:%M') for x in src.time]})
 
     # write output files
     files = []
-    for i in range(nstn):
-        if (site is None) or (names[i] in site) or (str(STN_ID[i]) in site):
-            # massage data into the right shape
-            out_df = pd.DataFrame(np.transpose(data[:, :, i]))
-            out_df = pd.concat([time, out_df], axis=1)
-            out_df.columns = ["Date"] + [name for name in output_dict.keys()]
+    for i, _, st_name in src.sites(site):
+        out_df = pd.DataFrame(np.transpose(data[:, :, i]))
+        out_df = pd.concat([time, out_df], axis=1)
+        out_df.columns = ["Date"] + list(output_dict.keys())
 
-            # get station name
-            st_name = names[i]
+        savepath = path.join(out_dir, f"{i}-{st_name}_Forcing_0001.txt")
+        files.append(savepath)
 
-            # prepare paths
-            filename = "{}-{}_Forcing_0001.txt".format(i, st_name)
-            savepath = path.join(out_dir, filename)
-            files.append(savepath)
-
-            # create file
-            logger.info(f"writing file '{savepath}'")
-            out_df.to_csv(savepath, index=False, float_format="%10.5f", na_rep="-9999")
+        logger.info(f"writing file '{savepath}'")
+        out_df.to_csv(savepath, index=False, float_format="%10.5f", na_rep="-9999")
 
     return files
 
@@ -306,33 +372,22 @@ def globsim_to_freethaw(ncd, out_dir, site=None, export_profile=None, start=None
     ncd : str or Dataset
         netcdf dataset or path to dataset
     site : str or int
-        site name or index
+        site name or station id
     export_profile : str, optional
-        path to TOML file that provides configuration information. If not provided, a default configuration is created in your home
-        directory in a .globsim folder (i.e. '~/.globsim/geotop_profile.toml'). For example configuration files see the globsim/data/ folder
-        in the package.
+        path to TOML file with a single entry describing the temperature variable.
+        If not provided, a default configuration is created in your home directory
+        in a .globsim folder (i.e. '~/.globsim/freethaw_profile.toml').
 
     Returns
     -------
     list : list of file paths to created files
     """
-    # open netcdf if string provided
-    if type(ncd) is str:
-        ncd = nc.Dataset(ncd)
-    
-    logger.debug(f"Read file '{ncd.filepath()}'")
+    profile = get_export_profile("freethaw", export_profile=export_profile)
+    src = ExportSource.open(ncd, start=start, end=end)
 
-    # find number of stations
-    nstn = len(ncd['station'][:])
-
-    # get date / time column
-    time = nc.num2date(ncd['time'][:],
-                       units=ncd['time'].units,
-                       calendar=ncd['time'].calendar)
-    time_slice = time_slice_index(time, start=start, end=end)
-    time = [x.strftime('%Y-%m-%d %H:%M') for x in time[time_slice]]  # TODO: this could be faster
-    
-    time = pd.DataFrame(time)
+    key = list(profile.keys())[0]
+    data = read_export_variable(src, key, profile[key], strict=True)
+    time = pd.DataFrame([x.strftime('%Y-%m-%d %H:%M') for x in src.time])
 
     # write headers lines
     headers = [f"@Table,table,\n",
@@ -343,42 +398,27 @@ def globsim_to_freethaw(ncd, out_dir, site=None, export_profile=None, start=None
                "@Header,timestamp,temperature\n",
                "Format,yyyy-MM-dd HH:mm,,\n"]
 
-    AIRT = "AIRT_sur"
-    AIRT = ncd[AIRT][time_slice]
-
-    # get site names
-    NAMES = nc.chartostring(ncd['station_name'][:])
-    STN_ID  = ncd['station'][:].astype('str')
-
-    # combine data variables into array
-    data = AIRT
-
     # write output files
     files = []
-    for i in range(nstn):
-        if (site is None) or (str(NAMES[i]) in site) or (str(STN_ID[i]) in site):
-            # massage data into the right shape
-            out_df = pd.DataFrame(data[:,i])
-            out_df = pd.concat([time, out_df], axis=1)
-            out_df.insert(loc=0, column="Format",value="")
+    for i, st_id, st_name in src.sites(site):
+        out_df = pd.DataFrame(data[:, i])
+        out_df = pd.concat([time, out_df], axis=1)
+        out_df.insert(loc=0, column="Format", value="")
 
-            # get station name
-            st_name = NAMES[i]
-            st_id = STN_ID[i]
+        savepath = path.join(out_dir, f"{st_id}-{st_name}_Temperature.csv")
+        files.append(savepath)
 
-            # prepare paths
-            filename = "{}-{}_Temperature.csv".format(st_id, st_name)
-            savepath = path.join(out_dir, filename)
-            files.append(savepath)
-
-            # create file
-            logger.info(f"writing file '{savepath}'")
-            with open(savepath, 'w') as file:
-                file.writelines(headers)
-                file.write(out_df.to_csv(header=False, index=False))
+        logger.info(f"writing file '{savepath}'")
+        with open(savepath, 'w') as file:
+            file.writelines(headers)
+            file.write(out_df.to_csv(header=False, index=False))
 
     return files
 
+
+# ---------------------------------------------------------------------------
+# Profiles, time, checks
+# ---------------------------------------------------------------------------
 
 def get_export_profile_file(model, export_profile:Union[None, Path, str]=None) -> Union[None, Path, str]:
     if export_profile is None:
@@ -387,30 +427,29 @@ def get_export_profile_file(model, export_profile:Union[None, Path, str]=None) -
 
         if not Path(export_profile).is_file():
             default = pkg_resources.resource_filename("globsim", f"data/{model}_profile_default.toml")
-            
+
             if not Path(default).is_file():
                 logger.critical(f"Default export profile for model '{model}' not found in package resources. This is likely a bug. Expected path: {default}")
                 raise FileNotFoundError(f"Default export profile for model '{model}' not found in package resources. This is likely a bug. Expected path: {default}")
-            
+
             if not export_profile.parent.is_dir():
                 makedirs(export_profile.parent)
-            
+
             shutil.copy(default, export_profile)
             logger.warning(f"Created default {model} export profile: {export_profile}")
-    
+
     return export_profile
 
 
 def get_export_profile(model, export_profile=None) -> "tomlkit.TOMLDocument":
-    
+
     export_profile_file = get_export_profile_file(model, export_profile=export_profile)
-    
+
     with open(export_profile_file) as p:
         profile = tomlkit.loads(p.read())
         logger.info(f"Loaded {model} export profile from {export_profile_file}")
 
     return profile
-
 
 
 def time_slice_index(times_as_dates, start=None, end=None) -> slice:
@@ -437,14 +476,14 @@ def time_slice_index(times_as_dates, start=None, end=None) -> slice:
         start = pd.to_datetime(start)
         # bisect_left finds the first index where t >= start
         start_index = bisect.bisect_left(times_as_dates, start)
-    
+
     if end is None:
         end_index = len(times_as_dates)
     else:
         end = pd.to_datetime(end)
         # bisect_right finds the first index where t > end
         end_index = bisect.bisect_right(times_as_dates, end)
-    
+
     return slice(start_index, end_index)
 
 
