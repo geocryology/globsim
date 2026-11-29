@@ -112,7 +112,7 @@ def main():
                          help="Output directory to write new files")
     convert.add_argument('-s', "--site", dest='site', default=None, nargs="*", type=str,
                          help="(optional) The name of the site you want to export. If not provided, all sites will be exported")
-    convert.add_argument('-p', "--profile", dest='profile', default=None, type=str, help="Path to an 'export profile' TOML file (geotop/classic) ")
+    convert.add_argument('-p', "--profile", dest='profile', default=None, type=str, help="Path to a complete 'export profile' TOML file. If not given, the packaged default is used, with sections overridden by ~/.globsim/<format>_userprofile.toml if it exists")
     convert.add_argument('-S', "--start", dest='start', default=None, type=str, help="First date to include in export (YYYY-MM-DD). If not provided, the first date in the file will be used.")
     convert.add_argument('-E', "--end", dest='end', default=None, type=str, help="Last date to include in export (YYYY-MM-DD). If not provided, the last date in the file will be used.")
 

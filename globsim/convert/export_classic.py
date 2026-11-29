@@ -165,8 +165,9 @@ def globsim_to_classic(ncd, out_dir, site=None, export_profile=None, start=None,
         of site names (as returned by CLI ``nargs="*"``).  ``None`` exports
         all sites.
     export_profile : str or None
-        Path to a TOML export-profile file.  When *None* a default profile
-        is created / used at ``~/.globsim/classic_profile.toml``.
+        path to a complete TOML export profile. When *None*, the packaged default
+        (``globsim/data/classic_profile_default.toml``) is used, with any sections in
+        ``~/.globsim/classic_userprofile.toml`` replacing the matching default sections.
 
     Returns
     -------

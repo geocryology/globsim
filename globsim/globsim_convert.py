@@ -67,7 +67,7 @@ if __name__ == "__main__":
     parser.add_argument('-f', "--file", dest='file', default=None, required=True, type=str, help="Path to scaled Globsim file")
     parser.add_argument('-F', "--format", dest='format', default=None, required=True, type=str, choices=export_styles.keys(), help=f"What kind of output to generate. Chosen from {export_styles.keys()}")
     parser.add_argument('-o', "--output", dest='output', default=None, type=str, help="Output directory to write new files")
-    parser.add_argument('-p', "--profile", dest='profile', default=None, type=str, help="Path to an 'export profile' TOML file (geotop/classic) ")
+    parser.add_argument('-p', "--profile", dest='profile', default=None, type=str, help="Path to a complete 'export profile' TOML file. If not given, the packaged default is used, with sections overridden by ~/.globsim/<format>_userprofile.toml if it exists")
     parser.add_argument('-s', "--site", dest='site', default=None, nargs="*", type=str, help="(optional)")
 
     args = parser.parse_args()

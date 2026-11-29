@@ -17,16 +17,24 @@ Export-profile entries understand these keys:
     scale_factor   : multiplier used when output_units is not given (default 1)
     offset         : added after scaling when output_units is not given (default 0)
     valid_min, valid_max, clip, mean_min, mean_max : see ``check_bounds``
+    skip           : if true, the section is dropped
+
+Which profile is used (see ``get_export_profile``):
+
+* ``export_profile`` / ``-p`` given: that file, as a complete profile.
+* otherwise: the default shipped in ``globsim/data/<model>_profile_default.toml``.
+  If ``~/.globsim/<model>_userprofile.toml`` exists, each [section] in it
+  replaces the default section of the same name (or adds a new one).
+  Use ``skip = true`` in a section to drop it.
 """
 from dataclasses import dataclass
-from os import path, makedirs
+from os import path
 from pathlib import Path
 
 import bisect
 import datetime
 import logging
-import shutil
-from typing import Iterator, Optional, Union
+from typing import Iterator, Optional
 
 import netCDF4 as nc
 import numpy as np
@@ -248,8 +256,9 @@ def globsim_to_classic_met(ncd, out_dir, site: int|str|list[str|int]|None=None, 
         site name or station id if only one site is desired.
         For all sites, leave as None
     export_profile : str or None
-        path to a TOML export-profile file.  When *None* a default profile
-        is created / used at ``~/.globsim/classic_met_profile.toml``.
+        path to a complete TOML export profile. When *None*, the packaged default
+        (``globsim/data/classic_met_profile_default.toml``) is used, with any sections in
+        ``~/.globsim/classic_met_userprofile.toml`` replacing the matching default sections.
 
     Returns
     list : paths of output files
@@ -300,8 +309,9 @@ def globsim_to_svs2(ncd, out_dir, site=None, export_profile=None, start=None, en
     site : str or int
         site name or station id
     export_profile : str or None
-        path to a TOML export-profile file.  When *None* a default profile
-        is created / used at ``~/.globsim/svs2_profile.toml``.
+        path to a complete TOML export profile. When *None*, the packaged default
+        (``globsim/data/svs2_profile_default.toml``) is used, with any sections in
+        ``~/.globsim/svs2_userprofile.toml`` replacing the matching default sections.
 
     Returns
     -------
@@ -328,10 +338,11 @@ def globsim_to_geotop(ncd, out_dir, site=None, export_profile=None, start=None, 
         netcdf dataset or path to dataset
     site : str or int
         site name or station id
-    export_profile : str, optional
-        path to TOML file that provides configuration information. If not provided, a default configuration is created in your home
-        directory in a .globsim folder (i.e. '~/.globsim/geotop_profile.toml'). For example configuration files see the globsim/data/ folder
-        in the package.
+    export_profile : str or None
+        path to a complete TOML export profile. When *None*, the packaged default
+        (``globsim/data/geotop_profile_default.toml``) is used, with any sections in
+        ``~/.globsim/geotop_userprofile.toml`` replacing the matching default sections.
+        For other example profiles see the globsim/data/ folder in the package.
     strict : bool
         If True, missing variables or failed checks raise an error. Otherwise they are logged
         and missing variables are left out of the file.
@@ -373,10 +384,11 @@ def globsim_to_freethaw(ncd, out_dir, site=None, export_profile=None, start=None
         netcdf dataset or path to dataset
     site : str or int
         site name or station id
-    export_profile : str, optional
-        path to TOML file with a single entry describing the temperature variable.
-        If not provided, a default configuration is created in your home directory
-        in a .globsim folder (i.e. '~/.globsim/freethaw_profile.toml').
+    export_profile : str or None
+        path to a complete TOML export profile. When *None*, the packaged default
+        (``globsim/data/freethaw_profile_default.toml``) is used, with any sections in
+        ``~/.globsim/freethaw_userprofile.toml`` replacing the matching default sections.
+        Only the first section (the temperature variable) is used.
 
     Returns
     -------
@@ -420,36 +432,80 @@ def globsim_to_freethaw(ncd, out_dir, site=None, export_profile=None, start=None
 # Profiles, time, checks
 # ---------------------------------------------------------------------------
 
-def get_export_profile_file(model, export_profile:Union[None, Path, str]=None) -> Union[None, Path, str]:
-    if export_profile is None:
-
-        export_profile = Path(f"~/.globsim/{model}_profile.toml").expanduser()
-
-        if not Path(export_profile).is_file():
-            default = pkg_resources.resource_filename("globsim", f"data/{model}_profile_default.toml")
-
-            if not Path(default).is_file():
-                logger.critical(f"Default export profile for model '{model}' not found in package resources. This is likely a bug. Expected path: {default}")
-                raise FileNotFoundError(f"Default export profile for model '{model}' not found in package resources. This is likely a bug. Expected path: {default}")
-
-            if not export_profile.parent.is_dir():
-                makedirs(export_profile.parent)
-
-            shutil.copy(default, export_profile)
-            logger.warning(f"Created default {model} export profile: {export_profile}")
-
-    return export_profile
+USER_PROFILE_DIR = "~/.globsim"
 
 
-def get_export_profile(model, export_profile=None) -> "tomlkit.TOMLDocument":
+def default_profile_file(model) -> Path:
+    """Path to the export profile shipped with globsim for ``model``."""
+    default = Path(pkg_resources.resource_filename("globsim", f"data/{model}_profile_default.toml"))
+    if not default.is_file():
+        msg = (f"Default export profile for model '{model}' not found in package resources. "
+               f"This is likely a bug. Expected path: {default}")
+        logger.critical(msg)
+        raise FileNotFoundError(msg)
+    return default
 
-    export_profile_file = get_export_profile_file(model, export_profile=export_profile)
 
-    with open(export_profile_file) as p:
-        profile = tomlkit.loads(p.read())
-        logger.info(f"Loaded {model} export profile from {export_profile_file}")
+def user_profile_file(model) -> Path:
+    """Path to the (optional) user overrides for ``model``: ``~/.globsim/<model>_userprofile.toml``."""
+    return Path(USER_PROFILE_DIR, f"{model}_userprofile.toml").expanduser()
 
-    return profile
+
+def _load_profile(file) -> dict:
+    with open(file) as p:
+        return tomlkit.loads(p.read()).unwrap()
+
+
+def merge_profiles(default: dict, user: dict) -> dict:
+    """Overlay ``user`` on ``default`` one section at a time.
+
+    A section in ``user`` replaces the whole default section of the same name
+    (keys are not merged). Sections only in ``user`` are appended.
+    """
+    merged = {k: user.get(k, v) for k, v in default.items()}
+    merged.update({k: v for k, v in user.items() if k not in default})
+    return merged
+
+
+def _drop_skipped(profile: dict) -> dict:
+    return {k: v for k, v in profile.items() if not v.get("skip", False)}
+
+
+def get_export_profile(model, export_profile=None) -> dict:
+    """Load the export profile for ``model``.
+
+    export_profile : path, optional
+        A complete profile, used as-is.
+    If not given, the packaged default is used, with any sections from
+    ``~/.globsim/<model>_userprofile.toml`` replacing the default sections of
+    the same name. In either case, sections with ``skip = true`` are dropped.
+    """
+    if export_profile is not None:
+        profile = _load_profile(export_profile)
+        logger.info(f"Loaded {model} export profile from {export_profile}")
+        return _drop_skipped(profile)
+
+    default_file = default_profile_file(model)
+    profile = _load_profile(default_file)
+    logger.info(f"Loaded default {model} export profile from {default_file}")
+
+    legacy = Path(USER_PROFILE_DIR, f"{model}_profile.toml").expanduser()
+    if legacy.is_file():
+        logger.warning(f"Your export profile '{legacy}' is being ignored: globsim now uses its "
+                       f"packaged default ({default_file}). To keep any customisations, copy only the "
+                       f"[sections] you changed into '{user_profile_file(model)}', then delete '{legacy}'.")
+
+    user_file = user_profile_file(model)
+    if user_file.is_file():
+        user = _load_profile(user_file)
+        skipped = [k for k, v in user.items() if v.get("skip", False)]
+        replaced = [k for k in user if k in profile and k not in skipped]
+        added = [k for k in user if k not in profile and k not in skipped]
+        profile = merge_profiles(profile, user)
+        logger.info(f"Applied {model} user profile '{user_file}' (replaced: {replaced or 'none'}; "
+                    f"added: {added or 'none'}; skipped: {skipped or 'none'})")
+
+    return _drop_skipped(profile)
 
 
 def time_slice_index(times_as_dates, start=None, end=None) -> slice:

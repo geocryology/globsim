@@ -1,0 +1,3 @@
+[temperature]
+input = "AIRT_sur"
+output_units = "degrees_C"
