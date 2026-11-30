@@ -1,6 +1,6 @@
 [IPrec]
 input = "PREC_sur"
-scale_factor = 3600
+scale_factor = 3600  # kg m-2 s-1 (mm s-1) to mm h-1
 offset = 0
 valid_min = 0
 valid_max = 300              # near the world record hourly rainfall
@@ -11,8 +11,6 @@ mean_max = 1.5
 [WindVelocity]
 input = "WSPD_sur"
 output_units = "m s-1"
-scale_factor= 1
-offset = 0
 valid_min = 0
 valid_max = 75
 mean_max = 25
@@ -27,8 +25,6 @@ valid_max = 360
 [RH]
 input = "RH_pl"
 output_units = "percent"
-scale_factor = 1
-offset = 0
 valid_min = 0
 valid_max = 100
 clip = true                  # interpolation can overshoot 100 slightly
@@ -37,8 +33,6 @@ mean_min = 5
 [AirTemp]
 input = "AIRT_pl"
 output_units = "degree_C"
-scale_factor = 1
-offset = 0
 valid_min = -90
 valid_max = 60               # Kelvin fails here
 mean_min = -60
@@ -47,26 +41,18 @@ mean_max = 40
 [AirPress]
 input = "PRESS_pl"
 output_units = "mbar"
-scale_factor = 1e-2
-offset = 0
 
 [SWdirect]
 input = "SW_topo_direct"
 output_units = "W m-2"
-scale_factor = 1
-offset = 0
 
 [SWdiffuse]
 input = "SW_topo_diffuse"
 output_units = "W m-2"
-scale_factor = 1
-offset = 0
 
 [LWin]
 input = "LW_topo"
 output_units = "W m-2"
-scale_factor = 1
-offset = 0
 valid_min = 1
 valid_max = 700
 mean_min = 100
