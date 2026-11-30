@@ -1,27 +1,54 @@
 [sw]
 input = "SW_sur"
 output_units = "W m-2"
+valid_min = 0
+valid_max = 1400             # above the solar constant
+clip = true                  # removes tiny negative values (e.g. -2e-16) at night
+mean_max = 500               # J/m² accumulations fail here even after clipping
 
 [lw]
 input = "LW_sur"
 output_units = "W m-2"
+valid_min = 1
+valid_max = 700
+mean_min = 100
+mean_max = 500
 
 [precip]
 input = "PREC_sur"
 output_units = "kg m-2 s-1"
+valid_min = 0
+valid_max = 0.0833           # 300 mm/h, near the world record hourly rainfall
+clip = true                  # removes tiny negative interpolation artefacts
+mean_min = 2.8e-7            # ~10 mm/yr
+mean_max = 4.2e-4            # ~13 000 mm/yr; mm/h or mm/day values fail here
 
 [airt]
 input = "AIRT_sur"
 output_units = "degrees_K"
+valid_min = 183.15           # -90 °C
+valid_max = 333.15           # 60 °C
+mean_min = 213.15            # -60 °C; Celsius values fail here
+mean_max = 313.15            # 40 °C
 
 [sh]
 input = "SH_sur"
 output_units = "kg kg-1"
+valid_min = 0
+valid_max = 0.04
+clip = true                  # removes tiny negative interpolation artefacts
+mean_max = 0.025             # g/kg values fail here even after clipping
 
 [wspd]
 input = "WSPD_sur"
 output_units = "m s-1"
+valid_min = 0
+valid_max = 75
+mean_max = 25
 
 [press]
 input = "PRESS_pl"
 output_units = "Pa"
+valid_min = 30000            # below the summit of Everest
+valid_max = 110000
+mean_min = 40000             # hPa / kPa values fail here

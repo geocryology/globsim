@@ -1,62 +1,75 @@
 [sw]
 input = "SW_sur"
-scale_factor = 1
-offset = 0
 output_file = "metVar_sw.nc"
 output_units = "W m-2"
 long_name = "Incoming shortwave radiation"
 title = "Incoming short wave radiation"
+valid_min = 0
+valid_max = 1400             # above the solar constant
+clip = true                  # removes tiny negative values (e.g. -2e-16) at night
+mean_max = 500               # J/m² accumulations fail here even after clipping
 
 [lw]
 input = "LW_sur"
-scale_factor = 1
-offset = 0
 output_file = "metVar_lw.nc"
 output_units = "W m-2"
 long_name = "Incoming longwave radiation"
 title = "Incoming long wave radiation"
+valid_min = 1
+valid_max = 700
+mean_min = 100
+mean_max = 500
 
 [pr]
 input = "PREC_sur"
-scale_factor = 1
-offset = 0
 output_file = "metVar_pr.nc"
 output_units = "kg m-2 s-1"
 long_name = "Precipitation rate"
 title = "Total precipitation"
+valid_min = 0
+valid_max = 0.0833           # 300 mm/h, near the world record hourly rainfall
+clip = true                  # removes tiny negative interpolation artefacts
+mean_min = 2.8e-7            # ~10 mm/yr
+mean_max = 4.2e-4            # ~13 000 mm/yr; mm/h or mm/day values fail here
 
 [ta]
 input = "AIRT_sur"
-scale_factor = 1
-offset = 0
 output_file = "metVar_ta.nc"
 output_units = "degrees_C"
 long_name = "Air temperature"
 title = "Temperature"
+valid_min = -90
+valid_max = 60               # Kelvin fails here
+mean_min = -60
+mean_max = 40
 
 [qa]
 input = "SH_sur"
-scale_factor = 1
-offset = 0
 output_file = "metVar_qa.nc"
 output_units = "kg kg-1"
 long_name = "Specific humidity"
 title = "Air specific humidity"
+valid_min = 0
+valid_max = 0.04
+clip = true                  # removes tiny negative interpolation artefacts
+mean_max = 0.025             # g/kg values fail here even after clipping
 
 [wi]
 input = "WSPD_sur"
-scale_factor = 1
-offset = 0
 output_file = "metVar_wi.nc"
 output_units = "m s-1"
 long_name = "Wind speed"
 title = "Wind"
+valid_min = 0
+valid_max = 75
+mean_max = 25
 
 [ap]
 input = "PRESS_pl"
-scale_factor = 1
-offset = 0
 output_file = "metVar_ap.nc"
 output_units = "Pa"
 long_name = "Atmospheric pressure"
 title = "Atmospheric pressure"
+valid_min = 30000            # below the summit of Everest
+valid_max = 110000
+mean_min = 40000             # hPa / kPa values fail here

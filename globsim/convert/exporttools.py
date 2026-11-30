@@ -28,6 +28,7 @@ Which profile is used (see ``get_export_profile``):
   Use ``skip = true`` in a section to drop it.
 """
 from dataclasses import dataclass
+from importlib.resources import files
 from os import path
 from pathlib import Path
 
@@ -39,7 +40,6 @@ from typing import Iterator, Optional
 import netCDF4 as nc
 import numpy as np
 import pandas as pd
-import pkg_resources
 import tomlkit
 from cfunits import Units
 
@@ -180,15 +180,22 @@ def convert_units(data, source_units: Optional[str], cfg, name: str):
     return Units.conform(data, su, tu)
 
 
-def read_export_variable(src: ExportSource, name: str, cfg, strict=True, check=True):
+def read_export_variable(src: ExportSource, name: str, cfg, strict=True, skip_missing=False, check=True):
     """Read -> convert -> check one export-profile entry.
 
-    Returns a (time, station) array, or ``None`` if an input variable is missing
-    and ``strict`` is False.
+    strict : bool
+        If True, a failed range check (``check_bounds``) raises ``ValueError``;
+        otherwise it is logged and the data are returned anyway.
+    skip_missing : bool
+        If True, a variable that cannot be read (missing from the file, or with
+        units that cannot be converted) is logged and ``None`` is returned.
+        Otherwise it raises (``KeyError`` / ``ValueError``).
+
+    Returns a (time, station) array, or ``None`` if the variable was skipped.
     """
     inputs = cfg.get("input")
     if inputs is None:
-        _report(f"Export profile entry '{name}' has no 'input'", strict, KeyError)
+        _report(f"Export profile entry '{name}' has no 'input'", not skip_missing, KeyError)
         return None
     inputs = INPUT_ALIASES.get(str(inputs), inputs)
     inputs = [str(inputs)] if isinstance(inputs, str) else [str(v) for v in inputs]
@@ -196,13 +203,13 @@ def read_export_variable(src: ExportSource, name: str, cfg, strict=True, check=T
     missing = [v for v in inputs if v not in src.ncd.variables]
     if missing:
         _report(f"Scaled netCDF file has no variable(s) {missing} (needed for '{name}')",
-                strict, KeyError)
+                not skip_missing, KeyError)
         return None
 
     nc_vars = [src.ncd[v] for v in inputs]
     units = {getattr(v, "units", None) for v in nc_vars}
     if cfg.get("output_units") and len(units) > 1:
-        _report(f"{name}: inputs {inputs} have different units {units}", strict)
+        _report(f"{name}: inputs {inputs} have different units {units}", not skip_missing)
         return None
 
     arr = nc_vars[0][src.tslice]
@@ -212,7 +219,7 @@ def read_export_variable(src: ExportSource, name: str, cfg, strict=True, check=T
     try:
         arr = convert_units(arr, units.pop(), cfg, name)
     except ValueError as e:
-        _report(str(e), strict)
+        _report(str(e), not skip_missing)
         return None
 
     if check:
@@ -221,19 +228,22 @@ def read_export_variable(src: ExportSource, name: str, cfg, strict=True, check=T
     return arr
 
 
-def read_export_variables(src: ExportSource, profile, keys=None, strict=True, check=True) -> dict:
+def read_export_variables(src: ExportSource, profile, keys=None, strict=True, skip_missing=False,
+                          check=True) -> dict:
     """Run ``read_export_variable`` for every profile entry (or only ``keys``, in that order).
 
-    Entries that cannot be read are left out when ``strict`` is False.
+    See ``read_export_variable`` for ``strict`` and ``skip_missing``. Skipped
+    entries (including ``keys`` with no profile section) are left out.
     """
     keys = list(profile.keys()) if keys is None else list(keys)
     out = {}
     for key in keys:
         if key not in profile:
             _report(f"No profile information found for variable '{key}' in export profile",
-                    strict, KeyError)
+                    not skip_missing, KeyError)
             continue
-        arr = read_export_variable(src, key, profile[key], strict=strict, check=check)
+        arr = read_export_variable(src, key, profile[key], strict=strict,
+                                   skip_missing=skip_missing, check=check)
         if arr is not None:
             out[key] = arr
     return out
@@ -245,7 +255,7 @@ def read_export_variables(src: ExportSource, profile, keys=None, strict=True, ch
 
 def globsim_to_classic_met(ncd, out_dir, site: int|str|list[str|int]|None=None, export_profile=None, start=None, end=None,
                            file_vars=["sw", "lw", "precip", "airt", "sh", "wspd", "press"],
-                           fmt=None, model="classic_met"):
+                           fmt=None, model="classic_met", strict=True):
     """
     @args
     ncd : str
@@ -259,6 +269,10 @@ def globsim_to_classic_met(ncd, out_dir, site: int|str|list[str|int]|None=None, 
         path to a complete TOML export profile. When *None*, the packaged default
         (``globsim/data/classic_met_profile_default.toml``) is used, with any sections in
         ``~/.globsim/classic_met_userprofile.toml`` replacing the matching default sections.
+    strict : bool
+        If True (default), a failed range check raises an error. If False, it is
+        logged and the file is written anyway.
+        Columns are positional, so a missing variable always raises.
 
     Returns
     list : paths of output files
@@ -273,7 +287,7 @@ def globsim_to_classic_met(ncd, out_dir, site: int|str|list[str|int]|None=None, 
     profile = get_export_profile(model, export_profile=export_profile)
 
     # columns are positional, so every variable must be present
-    data = read_export_variables(src, profile, keys=file_vars, strict=True)
+    data = read_export_variables(src, profile, keys=file_vars, strict=strict, skip_missing=False)
     data = np.stack(list(data.values()))
 
     tt = [x.timetuple() for x in src.time]
@@ -298,7 +312,7 @@ def globsim_to_classic_met(ncd, out_dir, site: int|str|list[str|int]|None=None, 
     return files
 
 
-def globsim_to_svs2(ncd, out_dir, site=None, export_profile=None, start=None, end=None):
+def globsim_to_svs2(ncd, out_dir, site=None, export_profile=None, start=None, end=None, strict=True):
     """
     Export a scaled globsim file to SVS2-style text files
 
@@ -312,13 +326,17 @@ def globsim_to_svs2(ncd, out_dir, site=None, export_profile=None, start=None, en
         path to a complete TOML export profile. When *None*, the packaged default
         (``globsim/data/svs2_profile_default.toml``) is used, with any sections in
         ``~/.globsim/svs2_userprofile.toml`` replacing the matching default sections.
+    strict : bool
+        If True (default), a failed range check raises an error. If False, it is
+        logged and the file is written anyway.
+        Columns are positional, so a missing variable always raises.
 
     Returns
     -------
     list : list of file paths to created files
     """
     return globsim_to_classic_met(ncd=ncd, out_dir=out_dir, site=site, export_profile=export_profile,
-                                  start=start, end=end, model="svs2",
+                                  start=start, end=end, model="svs2", strict=strict,
                                   file_vars=["FSIN", "FLIN", "PRE", "TA", "QA", "UV", "PRES", "PRERN", "PRESNO"],
                                   fmt=[" %02u", "%02u", " %03u",
                                        " %2u", "%8.2f", "%8.2f",
@@ -344,8 +362,9 @@ def globsim_to_geotop(ncd, out_dir, site=None, export_profile=None, start=None, 
         ``~/.globsim/geotop_userprofile.toml`` replacing the matching default sections.
         For other example profiles see the globsim/data/ folder in the package.
     strict : bool
-        If True, missing variables or failed checks raise an error. Otherwise they are logged
-        and missing variables are left out of the file.
+        If True (default), missing variables or failed range checks raise an error.
+        If False, they are logged, missing variables are left out of the file, and
+        the file is written anyway.
 
     Returns
     -------
@@ -354,7 +373,7 @@ def globsim_to_geotop(ncd, out_dir, site=None, export_profile=None, start=None, 
     profile = get_export_profile("geotop", export_profile=export_profile)
     src = ExportSource.open(ncd, start=start, end=end)
 
-    output_dict = read_export_variables(src, profile, strict=strict)
+    output_dict = read_export_variables(src, profile, strict=strict, skip_missing=not strict)
     data = np.stack(list(output_dict.values()))
     time = pd.DataFrame({"Date": [x.strftime('%d/%m/%Y %H:%M') for x in src.time]})
 
@@ -374,7 +393,7 @@ def globsim_to_geotop(ncd, out_dir, site=None, export_profile=None, start=None, 
     return files
 
 
-def globsim_to_freethaw(ncd, out_dir, site=None, export_profile=None, start=None, end=None) -> "list[str]":
+def globsim_to_freethaw(ncd, out_dir, site=None, export_profile=None, start=None, end=None, strict=True) -> "list[str]":
     """
     Export a scaled globsim file to a Freethaw-style (OMS3) text file
 
@@ -389,6 +408,9 @@ def globsim_to_freethaw(ncd, out_dir, site=None, export_profile=None, start=None
         (``globsim/data/freethaw_profile_default.toml``) is used, with any sections in
         ``~/.globsim/freethaw_userprofile.toml`` replacing the matching default sections.
         Only the first section (the temperature variable) is used.
+    strict : bool
+        If True (default), a failed range check raises an error. If False, it is
+        logged and the file is written anyway.
 
     Returns
     -------
@@ -398,7 +420,7 @@ def globsim_to_freethaw(ncd, out_dir, site=None, export_profile=None, start=None
     src = ExportSource.open(ncd, start=start, end=end)
 
     key = list(profile.keys())[0]
-    data = read_export_variable(src, key, profile[key], strict=True)
+    data = read_export_variable(src, key, profile[key], strict=strict, skip_missing=False)
     time = pd.DataFrame([x.strftime('%Y-%m-%d %H:%M') for x in src.time])
 
     # write headers lines
@@ -435,9 +457,9 @@ def globsim_to_freethaw(ncd, out_dir, site=None, export_profile=None, start=None
 USER_PROFILE_DIR = "~/.globsim"
 
 
-def default_profile_file(model) -> Path:
-    """Path to the export profile shipped with globsim for ``model``."""
-    default = Path(pkg_resources.resource_filename("globsim", f"data/{model}_profile_default.toml"))
+def default_profile_file(model):
+    """The export profile shipped with globsim for ``model`` (a path-like ``Traversable``)."""
+    default = files("globsim") / "data" / f"{model}_profile_default.toml"
     if not default.is_file():
         msg = (f"Default export profile for model '{model}' not found in package resources. "
                f"This is likely a bug. Expected path: {default}")
@@ -452,8 +474,9 @@ def user_profile_file(model) -> Path:
 
 
 def _load_profile(file) -> dict:
-    with open(file) as p:
-        return tomlkit.loads(p.read()).unwrap()
+    if not hasattr(file, "read_text"):   # str path
+        file = Path(file)
+    return tomlkit.loads(file.read_text()).unwrap()
 
 
 def merge_profiles(default: dict, user: dict) -> dict:

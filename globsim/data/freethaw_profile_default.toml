@@ -1,3 +1,7 @@
 [temperature]
 input = "AIRT_sur"
 output_units = "degrees_C"
+valid_min = -90
+valid_max = 60               # Kelvin fails here
+mean_min = -60
+mean_max = 40

@@ -150,7 +150,7 @@ def _create_classic_nc(filepath, time_values,
 # Main export routine
 # ---------------------------------------------------------------------------
 
-def globsim_to_classic(ncd, out_dir, site=None, export_profile=None, start=None, end=None):
+def globsim_to_classic(ncd, out_dir, site=None, export_profile=None, start=None, end=None, strict=True):
     """Export a scaled globsim file to CLASSIC meteorological forcing netCDF
     files (one file per variable per site).
 
@@ -168,6 +168,10 @@ def globsim_to_classic(ncd, out_dir, site=None, export_profile=None, start=None,
         path to a complete TOML export profile. When *None*, the packaged default
         (``globsim/data/classic_profile_default.toml``) is used, with any sections in
         ``~/.globsim/classic_userprofile.toml`` replacing the matching default sections.
+    strict : bool
+        If True (default), a failed range check raises an error. If False, it is
+        logged and the file is written anyway. A missing variable is always
+        skipped (with an error logged), since each variable is its own file.
 
     Returns
     -------
@@ -180,7 +184,7 @@ def globsim_to_classic(ncd, out_dir, site=None, export_profile=None, start=None,
     sliced_time = [_format_cftime_fractional_day(t) for t in src.time]
 
     # one file per variable, so a missing variable is skipped rather than fatal
-    data = read_export_variables(src, profile, strict=False)
+    data = read_export_variables(src, profile, strict=strict, skip_missing=True)
 
     # station coordinates
     try:

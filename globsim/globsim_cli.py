@@ -104,17 +104,7 @@ def main():
     scale.set_defaults(func=globsim_scale.main)
     convert.set_defaults(func=globsim_convert.main)
 
-    convert.add_argument('-f', "--file", dest='file', default=None, required=True, type=str,
-                         help="Path to scaled Globsim *.nc file")
-    convert.add_argument('-F', "--format", dest='format', default=None, required=True, type=str, choices=globsim_convert.export_styles.keys(),
-                         help=f"What kind of output to generate. Chosen from {globsim_convert.export_styles.keys()}")
-    convert.add_argument('-o', "--output", dest='output', default=None, required=True, type=str,
-                         help="Output directory to write new files")
-    convert.add_argument('-s', "--site", dest='site', default=None, nargs="*", type=str,
-                         help="(optional) The name of the site you want to export. If not provided, all sites will be exported")
-    convert.add_argument('-p', "--profile", dest='profile', default=None, type=str, help="Path to a complete 'export profile' TOML file. If not given, the packaged default is used, with sections overridden by ~/.globsim/<format>_userprofile.toml if it exists")
-    convert.add_argument('-S', "--start", dest='start', default=None, type=str, help="First date to include in export (YYYY-MM-DD). If not provided, the first date in the file will be used.")
-    convert.add_argument('-E', "--end", dest='end', default=None, type=str, help="Last date to include in export (YYYY-MM-DD). If not provided, the last date in the file will be used.")
+    globsim_convert.add_convert_arguments(convert)
 
 
     view.set_defaults(func=gsview.main_args)
