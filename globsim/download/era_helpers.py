@@ -298,20 +298,12 @@ def make_monthly_chunks(start: datetime, end: datetime) -> "list[dict]":
             chunk = {'year': str(year),
                      'month': "{:02d}".format(month),
                      'time': ["{:02d}:00".format(H) for H in range(0, 24)]}
-            if year == start.year and month < start.month:
+            if not (start.year, start.month) <= (year, month) <= (end.year, end.month):
                 continue
 
-            elif year == start.year and month == start.month:
-                day = ["{:02d}".format(d) for d in range(start.day, 32)]
-
-            elif year == end.year and month == end.month:
-                day = ["{:02d}".format(d) for d in range(1, end.day + 1)]
-
-            elif year == end.year and month > end.month:
-                continue
-
-            else:
-                day = ["{:02d}".format(d) for d in range(1, 32)]
+            first_day = start.day if (year, month) == (start.year, start.month) else 1
+            last_day = end.day if (year, month) == (end.year, end.month) else 31
+            day = ["{:02d}".format(d) for d in range(first_day, last_day + 1)]
 
             chunk['day'] = day
 
