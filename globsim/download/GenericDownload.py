@@ -10,6 +10,14 @@ from globsim.meteorology import pressure_from_elevation
 logger = logging.getLogger(__name__)
 
 
+def select_pressure_levels(levels: list, min_elev: float, max_elev: float) -> "list[float]":
+    """Select available levels in hPa for an elevation range in metres."""
+    # Pressure decreases with height. Use the same 55 hPa margin as ERA5 and MERRA.
+    min_pressure = pressure_from_elevation(max_elev) - 55
+    max_pressure = pressure_from_elevation(min_elev) + 55
+    return [level for level in levels if min_pressure <= level <= max_pressure]
+
+
 class GenericDownload(ABC):
     """
     Generic functionality for download classes
@@ -66,28 +74,6 @@ class GenericDownload(ABC):
 
     @staticmethod
     def getPressureLevels(elevations: list, min, max):
-        # flip max and min because 1000 is the bottom and 0 is the top
-        elevationMax = pressure_from_elevation(min)
-        elevationMin = pressure_from_elevation(max)
-
-        minNum = min(elevations, key=lambda x:abs(x - elevationMin))
-        maxNum = min(elevations, key=lambda x:abs(x - elevationMax))
-
-        if (minNum > elevationMin and elevations.index(minNum) > 0):
-            elevationMinRange = elevations.index(minNum) - 1
-        else:
-            elevationMinRange = elevations.index(minNum)
-
-        if (maxNum < elevationMin and elevations.index(maxNum) < 36):
-            elevationMaxRange = elevations.index(maxNum) - 1
-        else:
-            elevationMaxRange = elevations.index(maxNum)
-
-        elevation = []
-        for e in range(elevationMinRange, elevationMaxRange + 1):
-            elevation.append(elevations[e])
-
-        elevation = [str(ele) for ele in elevation]
-        elevation = '/'.join(elevation)
-
-        return elevation
+        """Format pressure levels as a slash-separated string, retaining legacy keywords."""
+        levels = select_pressure_levels(elevations, min, max)
+        return '/'.join(map(str, levels))

@@ -2,33 +2,12 @@ import re
 
 from typing import Optional
 
-from globsim.meteorology import pressure_from_elevation
+from globsim.download.GenericDownload import select_pressure_levels
 from globsim.download.RDA import Rdams
 
 
 def getPressureLevels(levels: list, min_elev: float, max_elev: float) -> "list[float]":
-    # flip max and min because 1000 is the bottom and 0 is the top
-    elevationMax = pressure_from_elevation(min_elev)
-    elevationMin = pressure_from_elevation(max_elev)
-
-    minNum = min(levels, key=lambda x:abs(x - elevationMin))
-    maxNum = min(levels, key=lambda x:abs(x - elevationMax))
-
-    if (minNum > elevationMin and levels.index(minNum) > 0):
-        elevationMinRange = levels.index(minNum) - 1
-    else:
-        elevationMinRange = levels.index(minNum)
-
-    if (maxNum < elevationMin and levels.index(maxNum) < 36):
-        elevationMaxRange = levels.index(maxNum) - 1
-    else:
-        elevationMaxRange = levels.index(maxNum)
-
-    elevation = []
-    for e in range(elevationMinRange, elevationMaxRange + 1):
-        elevation.append(levels[e])
-
-    return elevation
+    return select_pressure_levels(levels, min_elev, max_elev)
 
 
 class JRAformatter:
