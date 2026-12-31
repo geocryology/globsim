@@ -85,7 +85,9 @@ class ERA5MonthlyDownload(GenericDownload):
             month = period["month"]
             day = period["day"]
 
-            f_name_pl = f"era5_pl_{year}{int(month):02d}01_to_{year}{int(month):02d}31.nc"
+            dates = Era5RequestParameters(year=year, month=month, day=day)
+            date_range = f"{dates.start}_to_{dates.end}"
+            f_name_pl = f"era5_pl_{date_range}.nc"
 
             if (Path(self.directory) / f_name_pl).exists(): 
                 logger.warning(f"Found {f_name_pl}. Will not re-download.")
@@ -104,7 +106,7 @@ class ERA5MonthlyDownload(GenericDownload):
                 rpl = Era5Request('reanalysis-era5-pressure-levels', self.directory, pl)
                 requests_pl.append(rpl)
 
-            f_name_sl = f"era5_re_resl_{year}{int(month):02d}01_to_{year}{int(month):02d}31.nc"
+            f_name_sl = f"era5_re_resl_{date_range}.nc"
 
             if (Path(self.directory) / f_name_sl).exists(): 
                 logger.warning(f"Found {f_name_sl}. Will not re-download.")
